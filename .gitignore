@@ -1,0 +1,29 @@
+# 중간 산출물 — extract_pdf_text.py 가 만드는 추출 텍스트
+.ir_work/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Excel 임시 파일 (엑셀이 열려 있을 때 생김)
+~$*.xlsx
+~$*.xls
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 에디터
+.vscode/
+.idea/
+
+# ── 원문 PDF 배포 정책 ────────────────────────────────────────────
+# 각 사 IR 사이트에 공개된 자료지만 저작물이므로 저장소에 재배포하지 않는다.
+# 릴리스 HTML 은 포함하고 차트덱·릴리스 PDF 는 제외한다.
+# 받는 방법은 docs/references/IR원문-출처-카탈로그.md 에, URL 은 정답지
+# Sources 시트에 전부 있으므로 링크만으로 재현 가능하다.
+inputs/*.pdf
+!inputs/README.md
