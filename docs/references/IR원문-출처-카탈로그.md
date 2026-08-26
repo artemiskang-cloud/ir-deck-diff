@@ -1,5 +1,8 @@
 # IR 원문 출처 카탈로그
 
+> **에이전트가 읽는 단일 출처는 [`skills/ir-deck-diff/references/company-profiles.md`](../../skills/ir-deck-diff/references/company-profiles.md) 다.**
+> 구조·좌표·색상 값을 새로 알아내면 **그 파일에 먼저 쓰고**, 이 문서는 사람이 읽는 해설로 둔다.
+
 **다음 분기에 같은 자료를 다시 받을 때 이 문서부터 본다.**
 URL 패턴과 탐색 방법을 남겨 두는 목적이며, 회사별 사이트 구조는 잘 바뀌지 않는다.
 

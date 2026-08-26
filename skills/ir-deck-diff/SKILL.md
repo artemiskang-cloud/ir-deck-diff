@@ -1,6 +1,6 @@
 ---
 name: ir-deck-diff
-description: IR 자료(실적발표 릴리스·차트덱·프레스릴리스 PDF)에서 파이프라인·규제·재무 이벤트를 추출해 분기 간 변화(diff)를 판정하고, 정답지 엑셀과 대조 채점한 뒤 갱신합니다. "IR 자료 분석해줘", "실적발표 분석해줘", "파이프라인 diff 봐줘", "IR deck 파싱해줘", "이 분기 뭐가 달라졌어?", "정답지 채점해줘", "earnings 자료 분석" 같은 요청에 사용하세요.
+description: 기업 IR 자료(실적 릴리스·차트덱·프레스릴리스)에서 파이프라인·규제·재무 이벤트를 추출해 분기 간 변화(diff)를 판정하고, 정답지 엑셀과 대조 채점한 뒤 갱신합니다. 자료가 부족하면 IR 사이트에서 직접 찾아 내려받고, 표는 좌표·색상으로 검증합니다. "IR 자료 분석해줘", "실적발표 분석해줘", "파이프라인 diff 봐줘", "이 분기 뭐가 달라졌어?", "정답지 채점해줘", "earnings 자료 분석", "이 회사 IR 분석해줘" 같은 요청에 사용하세요.
 ---
 
 # IR Deck Diff 분석 파이프라인
@@ -16,13 +16,15 @@ IR 자료를 받아 **완결성 점검 → 추출 → 좌표 검증 → 채점 �
 
 | # | 파일 | 위치 | 내용 |
 |---|---|---|---|
-| 1 | 원자료 | `inputs/` | 분석 대상 PDF (사용자가 넣음. 부족하면 요청) |
+| 1 | 원자료 | `inputs/` | 분석 대상 문서. 사용자가 넣거나 **STEP 1에서 직접 수집** |
 | 2 | 이벤트·Diff 데이터 | `outputs/<dataset>.xlsx` | 기존 정답지 갱신 또는 신규 생성 |
 | 3 | **검증 리포트** | `docs/<slug>_검증리포트.md` | 채점 결과 + 근거 + 수정 내역 (핵심 산출물) |
+| 4 | 작업일지 | `worklogs/<날짜>_<slug>.md` | 무엇을 왜 바꿨나. 근거 중심, 사소한 진행 서술은 넣지 않는다 |
 
 - `<slug>`: `<티커>_<분기>` 소문자. 예: `pfe_2025q2`, `mrk_2025q3`
 - 폴더가 없으면 만든다. **항상 현재 작업 디렉터리 기준.**
-- 상세 규격: `references/schema.md` · 함정 목록: `references/pitfalls.md`
+- 상세 규격: `references/schema.md` · 함정: `references/pitfalls.md`
+- **회사별 문서 위치·덱 구조·색상 코드: `references/company-profiles.md` ← 새 분기 자료를 받으면 여기부터 본다**
 
 ## 실행 환경
 
@@ -36,6 +38,14 @@ py -m pip install pdfplumber openpyxl   # 없을 때만
 
 스크립트는 이 스킬 폴더의 `scripts/`에 있다. 경로는 스킬 기준 절대경로로 호출한다.
 
+| 스크립트 | 단계 | 용도 |
+|---|---|---|
+| `fetch_ir_docs.py` | **STEP 1** | IR 사이트에서 릴리스·차트덱을 찾아 내려받기 |
+| `extract_pdf_text.py` | STEP 2 | PDF 전문 추출 (쪽 구분자 포함) |
+| `mention_counts.py` | STEP 3 | 자산별 등장 횟수 교차 집계 |
+| `verify_table_columns.py` | STEP 4 | 표 열 귀속 좌표 검증 + **색상(변경 표시) 판별** |
+| `inspect_workbook.py` | STEP 5 | 정답지 구조·어휘·검증 상태 |
+
 ---
 
 ## STEP 0 — 입력 인벤토리
@@ -44,19 +54,30 @@ py -m pip install pdfplumber openpyxl   # 없을 때만
 ls -la inputs/
 ```
 
-파일명·쪽수·발표일을 표로 정리한다. 이 목록이 그대로 `Sources` 갱신 대상이 된다.
+**사용자가 `inputs/` 에 원문을 직접 넣는 구조다.** PDF·HTML 둘 다 받는다
+(릴리스는 HTML, 차트덱은 PDF 인 경우가 많다).
+
+파일명·형식·쪽수·발표일을 표로 정리한다. 이 목록이 그대로 `Sources` 갱신 대상이 된다.
+
+```bash
+# 0바이트·손상 파일을 먼저 치운다 — 그대로 두면 STEP 2가 통째로 죽는다
+find inputs -name "*.pdf" -size -1k -print -delete
+for f in inputs/*.pdf; do printf "%s  %s\n" "$(head -c 4 "$f")" "$f"; done   # %PDF- 여야 한다
+```
+
+`inputs/` 는 **읽기 전용으로 취급한다.** 위 실패 파일 정리 외에는 수정·삭제하지 않는다.
 
 ---
 
 ## STEP 1 — IR 패키지 완결성 점검 ★★★ (하드 게이트)
 
-한 분기 IR 자료는 **최소 3종**이다. 빠진 게 있으면 **추출을 시작하기 전에 사용자에게 요청한다.**
+한 분기 IR 자료는 **최소 3종**이다. `inputs/` 에 무엇이 들어왔는지 먼저 분류한다.
 
-| 문서 | 성격 | 없으면 놓치는 것 |
+| 문서 | 어떻게 알아보나 | 없으면 놓치는 것 |
 |---|---|---|
-| **실적 릴리스** (Earnings Release) | 서술형 문단. `Recent Notable Developments` 섹션 | — |
-| **실적 차트덱** (Earnings Presentation / Charts) | **표 형식** | **단계 이동 전부** |
-| **개별 프레스릴리스** | 중단·승인 등 단발 사건 | 중단 판정의 직접 증거 |
+| **실적 릴리스** (Earnings Release) | 서술형 문단. `Recent Notable Developments` / `Pipeline and Portfolio Highlights` | — |
+| **실적 차트덱** (Earnings Presentation / Charts) | 슬라이드. **표 형식** | **단계 이동 전부** |
+| **개별 프레스릴리스** | 단일 사건 1–2쪽 | 중단 판정의 직접 증거 |
 | (선택) 파이프라인 페이지 PDF | 전체 스냅샷 | 진짜 '소멸' 판정 근거 |
 
 ### 차트덱에서 반드시 찾을 세 가지
@@ -65,37 +86,68 @@ ls -la inputs/
 
 | 유형 | 이름 예시 | 왜 결정적인가 |
 |---|---|---|
-| **공식 diff 표** | `Summary Updates to Pipeline Progress` | **회사가 직접 만든 정답지.** 비교 기간이 명시됨 (`April 29 – August 4, 2025`) |
-| **카탈리스트 목록** | `Select 2025 Pipeline Catalysts` | 중단된 자산도 잔존 → `미언급=소멸` 오판 방지 |
+| **공식 diff 표** | Pfizer `Summary Updates to Pipeline Progress`<br>Lilly `Select NME and NILEX Pipeline` | **회사가 직접 만든 정답지.** 비교 기간이 명시됨 (`UPDATES SINCE APRIL 29, 2025`) |
+| **카탈리스트 목록** | Pfizer `Select 2025 Pipeline Catalysts`<br>Merck `Key second half dates and milestones` | 중단된 자산도 잔존 → `미언급=소멸` 오판 방지 |
 | **글로서리** | `Glossary: Select Pipeline Assets` | 자산별 현재 단계 확정 (좌표 검증의 대조군) |
+
+**회사별 쪽수·구조·색상 코드는 `references/company-profiles.md` 에 있다. 그것부터 본다.**
 
 > 공식 diff 표의 기간이 우리 비교 구간과 겹치면 **그 표를 먼저 통째로 옮겨 적고** 시작한다.
 
 ### 게이트 통과 조건
 
 - [ ] 릴리스 확보
-- [ ] **차트덱 확보** ← 대부분 여기서 멈춘다. 없으면 요청할 것
+- [ ] **차트덱 확보** ← 대부분 여기서 멈춘다
 - [ ] 분기 중 개별 프레스릴리스 확보
 - [ ] 각 문서의 **발표일** 기록 (STEP 5 구간 귀속에 쓰임)
 
+### 차트덱이 없으면 — 사용자에게 정확히 요청한다
+
+"차트덱 주세요"로 끝내지 않는다. **어느 문서를, 어디서 받아, 어떤 이름으로 넣을지**를 알려준다.
+URL 을 모르면 `fetch_ir_docs.py` 로 찾아서 링크를 건넨다.
+
+```bash
+# 회사 IR 페이지에서 문서 링크의 (제목, URL) 쌍 뽑기
+PYTHONUTF8=1 py <스킬>/scripts/fetch_ir_docs.py --list lilly
+PYTHONUTF8=1 py <스킬>/scripts/fetch_ir_docs.py --discover <IR URL> --filter Presentation
+```
+
+요청 형식 —
+
+> `LLY-Q3-2025-Earnings-Presentation.pdf` 를 `inputs/` 에 넣어 주세요.
+> https://investor.lilly.com/static-files/81645112-510f-4ce8-a860-c74596c1caa2
+
+사용자가 "네가 받아줘"라고 하면 그때 `--get <URL> --as <파일명>` 으로 내려받는다.
+**묻지 않고 외부에서 받아오지 않는다.**
+
 차트덱이 끝내 없으면 **작업은 진행하되**, 리포트와 `검증 상태` 열에
-"릴리스 단독 분석 — 단계 이동 누락 가능성 높음"을 명시한다. 조용히 넘어가지 않는다.
+`원문 검증 완료 (릴리스 단독)` 과 "단계 이동 누락 가능성 높음"을 명시한다. 조용히 넘어가지 않는다.
 
 ---
 
 ## STEP 2 — 텍스트 추출
+
+### PDF
 
 ```bash
 PYTHONUTF8=1 py <스킬>/scripts/extract_pdf_text.py
 ```
 
 `inputs/*.pdf` → 쪽 구분자 `########## PAGE n ##########` 포함 텍스트.
-출력 기본값은 `.ir_work/` (작업 디렉터리 하위, 중간 산출물).
+출력은 `.ir_work/` (중간 산출물, 언제든 재생성 가능).
 
-섹션 지도부터 만든다:
+### HTML
+
+릴리스는 HTML 로 들어오는 경우가 많다.
 
 ```bash
-grep -n "PAGE \|RECENT NOTABLE\|Product Developments\|Pipeline Developments\|Corporate Developments\|Pipeline Progress\|Catalysts\|Glossary" .ir_work/*.txt
+PYTHONUTF8=1 py <스킬>/scripts/fetch_ir_docs.py --totext inputs/<릴리스>.html
+```
+
+### 섹션 지도부터 만든다
+
+```bash
+grep -n "PAGE \|RECENT NOTABLE\|Product Developments\|Pipeline Developments\|Corporate Developments\|Pipeline Progress\|Highlights\|Catalysts\|Glossary\|UPDATES SINCE\|Key Events" .ir_work/*.txt
 ```
 
 ---
@@ -129,7 +181,7 @@ PYTHONUTF8=1 py <스킬>/scripts/mention_counts.py 자산1 자산2 자산3 ...
 
 ---
 
-## STEP 4 — 좌표 검증 ★★ (표에서 뽑은 사실은 전부)
+## STEP 4 — 좌표 · 색상 검증 ★★ (표에서 뽑은 사실은 전부)
 
 `pdfplumber.extract_text()`는 **다단 표의 열을 뒤섞는다.**
 표에서 읽은 단계·분류는 반드시 x좌표로 열 귀속을 확인한다.
@@ -148,6 +200,29 @@ PYTHONUTF8=1 py <스킬>/scripts/verify_table_columns.py inputs/차트덱.pdf 24
 `Advanced to Phase 3` 열은 **비어 있었다.** 글로서리와 대조해 확정.
 
 > **규칙: ① 좌표 검증 ② 글로서리 대조 — 둘이 일치할 때만 기록한다.**
+
+### ★ 변경 표시는 텍스트가 아니라 색상에 있다
+
+`extract_text()` 는 색상을 통째로 버린다. **회사가 "이번 분기에 바뀐 항목"으로 찍어 둔
+표시가 여기서 전부 소실된다.** 표를 다루면 반드시 색상 분포를 먼저 본다.
+
+```bash
+PYTHONUTF8=1 py <스킬>/scripts/verify_table_columns.py inputs/<덱>.pdf <쪽> --colors
+PYTHONUTF8=1 py <스킬>/scripts/verify_table_columns.py inputs/<덱>.pdf <쪽> --color=0.0
+```
+
+실측 (Lilly 차트덱) —
+
+```
+(0.129,)                 194개   회색 = 미변경 (본문 다수)
+(0.0, 0.349, 0.62)        20개   청색 ✓+ = 달성 · 긍정
+(0.0,)                    15개   검정   = 변경 (ADDITION / REMOVAL / ACHIEVED)
+(0.659, 0.11, 0.078)       1개   적색 ✓- = 달성 · 부정   ★ 이 1건이 그 분기 유일한 공식 부정 신호였다
+```
+
+> **소수 색상(1~5개)을 반드시 확인한다.** 부정 마커가 거기 숨어 있다.
+> 색 값은 회사마다 다르므로 `--colors` 로 분포를 보고 의미를 확정한다
+> (회사별 확정값은 `references/company-profiles.md`).
 
 ---
 
@@ -244,3 +319,6 @@ PYTHONUTF8=1 py <스킬>/scripts/inspect_workbook.py outputs/<dataset>.xlsx
 6. **수치를 요약으로 뭉개지 않는다.** "생존 개선"이 아니라 "사망위험 51% 감소".
 7. **검증하지 않은 행은 `미검증`으로 표시한다.** 검증한 척하지 않는다.
 8. **회사별로 기준을 다르게 적용하지 않는다.** 같은 패턴은 같은 판정.
+9. **출처가 불명이면 삭제가 아니라 `출처 미확인`으로 표기한다.**
+   실측 — "릴리스에 없다"며 시험명 `ACHIEVE-1`·`ATTAIN-1` 을 지웠으나 **차트덱에 있었다.**
+   기재는 옳았고 출처만 틀렸던 것이다. **출처가 틀린 것과 사실이 틀린 것은 다르다.**

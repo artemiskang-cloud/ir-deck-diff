@@ -76,15 +76,35 @@
 
 ## 빠르게 써보기
 
+**원문을 `inputs/` 에 넣고 한 줄 말하면 끝난다.**
+
 ```bash
-# 1. IR 자료를 inputs/ 에 넣는다 (릴리스 + 차트덱 + 프레스릴리스)
-cp ~/Downloads/*.pdf inputs/
+# 1. IR 자료를 inputs/ 에 넣는다 — PDF·HTML 둘 다 받는다
+cp ~/Downloads/*.pdf  inputs/      # 실적 차트덱 · 프레스릴리스
+cp ~/Downloads/*.html inputs/      # 실적 릴리스
 
 # 2. Claude Code 에서 한 줄
 "inputs에 있는 IR 자료 분석해줘"
 ```
 
-에이전트가 스킬을 로드하고 STEP 0→7을 수행한다. 명시적으로 부르려면 `/ir-deck-diff`.
+에이전트가 `ir-deck-diff` 스킬을 로드하고 STEP 0→7을 수행한다.
+명시적으로 부르려면 `/ir-deck-diff`.
+
+### 무슨 일이 일어나나
+
+| | |
+|---|---|
+| **STEP 0** | `inputs/` 인벤토리. 0바이트·손상 파일을 먼저 걸러낸다 |
+| **STEP 1** | 릴리스 / 차트덱 / 프레스릴리스로 분류. **차트덱이 없으면 여기서 멈추고**, 어느 문서를 어디서 받아 어떤 이름으로 넣을지 URL 까지 찍어 요청한다 |
+| **STEP 2–4** | 추출 → 등장 횟수 교차 점검 → **좌표·색상 검증** |
+| **STEP 5–7** | 정답지 대조 채점 → 판정 → 갱신 + 리포트 + 작업일지 |
+
+**처음 보는 회사여도 된다.** `references/company-profiles.md` 의 *새 회사 등록 절차*가
+덱에서 세 슬라이드(공식 diff 표 · 카탈리스트 · 글로서리)를 찾고 좌표·색상을 재는 법을 담고 있다.
+알아낸 구조는 그 파일에 누적된다.
+
+> **원문은 사용자가 직접 넣는다.** 에이전트가 묻지 않고 외부에서 받아오지 않는다.
+> URL 을 못 찾겠으면 `fetch_ir_docs.py --discover` 로 링크를 찾아 건네주고, 받아올지는 사용자가 정한다.
 
 ---
 
@@ -438,10 +458,13 @@ v1의 기재는 옳았고 **출처만 틀렸던 것**이다.
 │       └─ 차트덱-슬라이드-지도.md      회사별 덱 구조 · 좌표 · 색상 코드
 ├─ worklogs/
 │   └─ 2026-08-26_lly-mrk-원문검증.md  작업일지 (근거 · 배운 것)
-├─ skills/ir-deck-diff/       에이전트 스킬 — 절차 + 실행 스크립트 (단일 출처)
-│   ├─ SKILL.md                       STEP 0–7 · 결정 트리 · 절대 규칙 8개
-│   ├─ references/                    schema.md · pitfalls.md
-│   ├─ scripts/                       실행 스크립트 4종
+├─ skills/ir-deck-diff/       ★ 에이전트 스킬 — 절차 + 실행 스크립트 (단일 출처)
+│   ├─ SKILL.md                       STEP 0–7 · 결정 트리 · 절대 규칙 9개
+│   ├─ references/
+│   │   ├─ company-profiles.md        ★ 회사별 문서 위치 · 덱 구조 · 색상 코드 · 신규 회사 등록 절차
+│   │   ├─ schema.md                  열 규격 · 판정 어휘 · 단계코드
+│   │   └─ pitfalls.md                함정 목록
+│   ├─ scripts/                       실행 스크립트 5종 (fetch · extract · mention · verify · inspect)
 │   └─ templates/                     검증 리포트 템플릿
 └─ README.md
 ```
@@ -488,10 +511,17 @@ Copy-Item -Recurse skills\ir-deck-diff "$env:USERPROFILE\.claude\skills\"
 ```bash
 S=skills/ir-deck-diff/scripts
 
-PYTHONUTF8=1 py $S/extract_pdf_text.py                          # 추출 + 섹션 지도
-PYTHONUTF8=1 py $S/mention_counts.py sasanlimab olomorasib ...   # 누락 후보 탐지
+# STEP 1 — 원문이 없을 때 IR 사이트에서 링크 찾기
+PYTHONUTF8=1 py $S/fetch_ir_docs.py --list lilly
+PYTHONUTF8=1 py $S/fetch_ir_docs.py --discover <IR URL> --filter Presentation
+PYTHONUTF8=1 py $S/fetch_ir_docs.py --totext inputs/릴리스.html   # HTML → 평문
+
+# STEP 2–5
+PYTHONUTF8=1 py $S/extract_pdf_text.py                           # 추출 + 섹션 지도
+PYTHONUTF8=1 py $S/mention_counts.py sasanlimab olomorasib ...    # 누락 후보 탐지
+PYTHONUTF8=1 py $S/verify_table_columns.py inputs/차트덱.pdf 16 --colors    # 변경 표시 색상
 PYTHONUTF8=1 py $S/verify_table_columns.py inputs/차트덱.pdf 16 STX-478 VERVE-102
-PYTHONUTF8=1 py $S/inspect_workbook.py outputs/*.xlsx            # 정답지 구조 + 어휘 검사
+PYTHONUTF8=1 py $S/inspect_workbook.py outputs/*.xlsx             # 정답지 구조 + 어휘 검사
 ```
 
 > Windows 에서 `python`은 스토어 스텁이라 실패한다 — **`py` 런처**를 쓴다.
@@ -502,6 +532,7 @@ PYTHONUTF8=1 py $S/inspect_workbook.py outputs/*.xlsx            # 정답지 구
 ## 절대 규칙
 
 에이전트가 지키도록 강제된 것들. **번호마다 실제 사고 사례가 하나씩 붙어 있다.**
+전문은 `skills/ir-deck-diff/SKILL.md`.
 
 | # | 규칙 | 이 규칙이 생긴 이유 |
 |---:|---|---|
@@ -513,6 +544,7 @@ PYTHONUTF8=1 py $S/inspect_workbook.py outputs/*.xlsx            # 정답지 구
 | 6 | **수치를 요약으로 뭉개지 않는다** | "생존 개선" ✗ → "사망위험 51% 감소" ✓ |
 | 7 | **검증하지 않은 행은 `미검증`으로 표시한다** | 검증한 척하지 않는다 |
 | 8 | **회사별로 기준을 다르게 적용하지 않는다** | Merck Q1 EC 승인 4건 누락 ↔ Q2 FDA 승인은 기록 |
+| 9 | **출처가 불명이면 삭제가 아니라 `출처 미확인`으로 표기한다** | v3 가 `ACHIEVE-1` 을 삭제했다가 차트덱에서 발견 |
 | 9 | **출처가 불명이면 삭제가 아니라 `출처 미확인`으로 표기한다** | v3가 `ACHIEVE-1`을 삭제했다가 차트덱에서 발견 |
 
 ---
